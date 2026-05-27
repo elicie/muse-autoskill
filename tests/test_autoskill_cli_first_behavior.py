@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import subprocess
 import sys
@@ -95,6 +96,25 @@ def test_init_creates_home_layout_with_catalog(tmp_path, monkeypatch):
     catalog_like = list(autoskill_home.glob("catalog.*")) + list(autoskill_home.glob("**/catalog.*"))
     frontmatter_like = list(autoskill_home.glob("**/*frontmatter*"))
     assert catalog_like or frontmatter_like
+    assert (autoskill_home / "skills" / "autoskill-runner" / "SKILL.md").is_file()
+
+
+def test_catalog_outputs_progressive_disclosure_formats(tmp_path, monkeypatch):
+    result = run_cli(tmp_path, monkeypatch, "init")
+    assert result.returncode == 0
+
+    autoskill_home = tmp_path / ".autoskill"
+    write_skill_package(autoskill_home / "skills", "pdf-excel-diff", with_tests=False)
+
+    result = run_cli(tmp_path, monkeypatch, "catalog", "--format", "json")
+    assert result.returncode == 0
+    entries = json.loads(result.stdout)
+    assert any(entry["name"] == "pdf-excel-diff" for entry in entries)
+    assert all(set(entry) == {"name", "description", "path"} for entry in entries)
+
+    result = run_cli(tmp_path, monkeypatch, "catalog", "--format", "yaml")
+    assert result.returncode == 0
+    assert "- name: \"pdf-excel-diff\"" in result.stdout
 
 
 def test_inspect_prints_skill_markdown(tmp_path, monkeypatch):
@@ -151,6 +171,36 @@ def test_create_from_session_creates_staging_skill(tmp_path, monkeypatch):
 
     created = next(iter(post_staged - pre_staged))
     assert (created / "SKILL.md").is_file()
+    assert (created / ".autoskill.json").is_file()
+
+
+def test_create_from_session_uses_priority_session_files(tmp_path, monkeypatch):
+    result = run_cli(tmp_path, monkeypatch, "init")
+    assert result.returncode == 0
+
+    session_dir = tmp_path / ".autoskill" / "sessions" / "rich-session"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / "instruction.md").write_text("Original user task.")
+    (session_dir / "agent_message.md").write_text("Final agent answer.")
+    (session_dir / "events.jsonl").write_text('{"event":"tool_call"}\n')
+
+    result = run_cli(
+        tmp_path,
+        monkeypatch,
+        "create",
+        "--from-session",
+        str(session_dir),
+        "--name",
+        "rich-session-skill",
+    )
+    assert result.returncode == 0
+
+    skill_md = tmp_path / ".autoskill" / "staging" / "rich-session-skill" / "SKILL.md"
+    contents = skill_md.read_text()
+    assert "instruction.md" in contents
+    assert "Original user task." in contents
+    assert "agent_message.md" in contents
+    assert "Final agent answer." in contents
 
 
 def test_register_gate_runs_tests_and_installs_skill(tmp_path, monkeypatch):
@@ -170,6 +220,9 @@ def test_register_gate_runs_tests_and_installs_skill(tmp_path, monkeypatch):
 
     pass_result = run_cli(tmp_path, monkeypatch, "register", passed_skill)
     assert pass_result.returncode == 0
+    metadata = json.loads((autoskill_home / "skills" / passed_skill / ".autoskill.json").read_text())
+    assert metadata["state"] == "registered"
+    assert metadata["tests"]["status"] == "passed"
     assert (
         (autoskill_home / "skills" / passed_skill / "SKILL.md").is_file()
         or (tmp_path / ".agents" / "skills" / passed_skill / "SKILL.md").is_file()
@@ -244,3 +297,38 @@ def test_export_to_explicit_path_and_refuses_collision(tmp_path, monkeypatch):
 
     result = run_cli(tmp_path, monkeypatch, "export", "portable-skill", "--target", "path", "--path", str(export_root))
     assert result.returncode != 0
+
+
+def test_export_to_anthropic_uses_claude_skills_path(tmp_path, monkeypatch):
+    result = run_cli(tmp_path, monkeypatch, "init")
+    assert result.returncode == 0
+
+    autoskill_home = tmp_path / ".autoskill"
+    write_skill_package(autoskill_home / "skills", "claude-skill", with_tests=False)
+
+    result = run_cli(tmp_path, monkeypatch, "export", "claude-skill", "--target", "anthropic")
+    assert result.returncode == 0
+    assert (tmp_path / ".claude" / "skills" / "claude-skill" / "SKILL.md").is_file()
+
+
+def test_register_and_export_reject_symlinked_skill_packages(tmp_path, monkeypatch):
+    result = run_cli(tmp_path, monkeypatch, "init")
+    assert result.returncode == 0
+
+    autoskill_home = tmp_path / ".autoskill"
+    staging_skill = write_skill_package(autoskill_home / "staging", "symlink-draft", with_tests=True, passing=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside")
+    (staging_skill / "resources").mkdir()
+    (staging_skill / "resources" / "outside-link").symlink_to(outside)
+
+    result = run_cli(tmp_path, monkeypatch, "register", "symlink-draft")
+    assert result.returncode != 0
+    assert not (autoskill_home / "skills" / "symlink-draft").exists()
+
+    registered_skill = write_skill_package(autoskill_home / "skills", "symlink-registered", with_tests=False)
+    (registered_skill / "resources").mkdir(exist_ok=True)
+    (registered_skill / "resources" / "outside-link").symlink_to(outside)
+    result = run_cli(tmp_path, monkeypatch, "export", "symlink-registered", "--target", "codex")
+    assert result.returncode != 0
+    assert not (tmp_path / ".agents" / "skills" / "symlink-registered").exists()

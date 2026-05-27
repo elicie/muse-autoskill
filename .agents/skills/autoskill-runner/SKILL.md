@@ -28,6 +28,7 @@ description: Use the local autoskill CLI to discover, create, test, register, ex
 
    ```bash
    autoskill list
+   autoskill catalog --format yaml
    ```
 
 2. If a relevant skill exists, inspect it before using it:
@@ -72,6 +73,7 @@ description: Use the local autoskill CLI to discover, create, test, register, ex
 
 - `autoskill init`: create the Autoskill home layout.
 - `autoskill list`: show registered skills from the skill bank.
+- `autoskill catalog --format json|yaml`: print the progressive-disclosure catalog.
 - `autoskill inspect <skill-name>`: print the skill instructions and memory.
 - `autoskill create --from-session <path>`: create a draft skill package from task/session evidence.
 - `autoskill test <skill-name>`: run bundled tests for a draft or registered skill.
@@ -84,6 +86,7 @@ description: Use the local autoskill CLI to discover, create, test, register, ex
 ```text
 <skill-name>/
   SKILL.md
+  .autoskill.json
   .memory.md
   scripts/
   tests/
@@ -91,7 +94,7 @@ description: Use the local autoskill CLI to discover, create, test, register, ex
   references/
 ```
 
-Only `SKILL.md` is required. `tests/` is required for strong registration confidence when a skill includes executable scripts or fragile procedures.
+Only `SKILL.md` is required. Autoskill-generated packages also include `.autoskill.json` lifecycle metadata. `tests/` is required for strong registration confidence when a skill includes executable scripts or fragile procedures.
 
 ## Safety Notes
 

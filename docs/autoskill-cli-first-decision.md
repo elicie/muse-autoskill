@@ -34,6 +34,7 @@ Autoskill should ship these pieces first:
 autoskill CLI
   init
   list
+  catalog --format json|yaml
   inspect <skill>
   create --from-session <path>
   test <skill>
@@ -44,6 +45,7 @@ autoskill CLI
 skill package
   <skill-name>/
     SKILL.md
+    .autoskill.json
     .memory.md
     scripts/
     tests/
@@ -71,6 +73,7 @@ The runner skill instructs the agent to use commands like:
 
 ```bash
 autoskill list
+autoskill catalog --format yaml
 autoskill inspect pdf-excel-diff
 autoskill create --from-session ./.autoskill/sessions/<session-id>
 autoskill test pdf-excel-diff
@@ -118,8 +121,8 @@ MCP must not become the source of truth. The filesystem skill bank and CLI remai
 ## Implementation Order
 
 1. Build core filesystem models for skill packages and manifests.
-2. Implement the CLI commands for `init`, `list`, `inspect`, `test`, and `export`.
-3. Add `create --from-session` with a pluggable generator interface.
+2. Implement the CLI commands for `init`, `list`, `catalog`, `inspect`, `test`, and `export`.
+3. Add `create --from-session` with a template generator that can be replaced by a richer generator.
 4. Add test-gated registration.
 5. Add append-only skill memory.
 6. Create the `autoskill-runner` skill for Codex.
@@ -132,6 +135,7 @@ MCP must not become the source of truth. The filesystem skill bank and CLI remai
 - [Agent Skills overview](https://agentskills.io/): skills are folders with `SKILL.md`, optional scripts/resources/references/assets, and progressive disclosure.
 - [Anthropic Agent Skills explainer](https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills): `name` and `description` are preloaded first; full `SKILL.md` and referenced files are read only when needed.
 - [Codex Agent Skills docs](https://developers.openai.com/codex/skills): Codex supports skills in CLI, IDE extension, and app; Codex reads user skills from `$HOME/.agents/skills` and repository skills from `.agents/skills`.
+- [Claude Code Agent Skills docs](https://docs.claude.com/en/docs/claude-code/skills): Claude Code reads personal skills from `~/.claude/skills` and project skills from `.claude/skills`.
 - [MCP official docs](https://modelcontextprotocol.io/docs/getting-started/intro): MCP is a standard protocol for connecting AI applications to external systems.
 - [Codex MCP docs](https://developers.openai.com/codex/mcp): Codex MCP servers are configured through `codex mcp` or `config.toml`, with local STDIO servers started by a command.
 

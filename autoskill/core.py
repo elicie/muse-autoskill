@@ -6,6 +6,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,8 +15,45 @@ from pathlib import Path
 DEFAULT_DESCRIPTION = "Draft skill generated from an Autoskill session."
 SKILL_FILE = "SKILL.md"
 MEMORY_FILE = ".memory.md"
+METADATA_FILE = ".autoskill.json"
 OPTIONAL_DIRS = ("scripts", "tests", "resources", "references")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+RUNNER_SKILL_NAME = "autoskill-runner"
+RUNNER_SKILL_MD = """---
+name: autoskill-runner
+description: Use the local autoskill CLI to discover, create, test, register, export, and update reusable agent skills from successful task workflows.
+---
+
+# Autoskill Runner
+
+## When To Use
+
+- The user asks to create, update, test, register, export, or inspect reusable agent skills.
+- A task reveals a workflow that should be preserved for future agents.
+- Existing skills do not cover a repeated or domain-specific workflow.
+- A successful task/session should be distilled into a `SKILL.md` package.
+- A skill needs a usage note, failure mode, or environment observation appended to memory.
+
+## Core Rules
+
+1. Treat `autoskill` as the source of truth for the local skill lifecycle.
+2. Do not build an MCP server for Autoskill unless the user explicitly asks for one.
+3. Prefer tested, registered skills over ad hoc instructions.
+4. Register or export only skills that pass their bundled tests.
+5. Keep generated skills portable: `SKILL.md` first, optional `scripts/`, `tests/`, `resources/`, and `references/`.
+6. Store operational lessons in per-skill memory instead of editing historical memory entries.
+
+## Standard Workflow
+
+1. Inspect available skills with `autoskill list` or `autoskill catalog --format yaml`.
+2. Inspect a relevant skill with `autoskill inspect <skill-name>`.
+3. Follow the selected skill's `SKILL.md` procedure using the normal shell, editor, and file tools.
+4. Create reusable draft skills with `autoskill create --from-session <session-path> --name <skill-name> --description "<description>"`.
+5. Run `autoskill test <skill-name>`.
+6. Register passing drafts with `autoskill register <skill-name>`.
+7. Export registered skills with `autoskill export <skill-name> --target codex`.
+8. Append usage observations with `autoskill memory append <skill-name> --message "<note>"`.
+"""
 
 
 class AutoskillError(Exception):
@@ -45,13 +83,44 @@ def init_home(home: Path | None = None) -> Path:
     root = home or autoskill_home()
     for child in (skills_dir(root), staging_dir(root), root / "sessions"):
         child.mkdir(parents=True, exist_ok=True)
+    seed_runner_skill(root)
     write_catalog(root)
     return root
 
 
+def seed_runner_skill(home: Path | None = None) -> SkillPackage:
+    root = home or autoskill_home()
+    destination = skills_dir(root) / RUNNER_SKILL_NAME
+    if not destination.exists():
+        destination.mkdir(parents=True)
+        (destination / SKILL_FILE).write_text(RUNNER_SKILL_MD, encoding="utf-8")
+        (destination / MEMORY_FILE).write_text("# Memory\n\n", encoding="utf-8")
+        write_metadata(
+            destination,
+            {
+                "name": RUNNER_SKILL_NAME,
+                "description": "Built-in runner skill for using the autoskill CLI.",
+                "state": "registered",
+                "created_at": now_utc(),
+                "registered_at": now_utc(),
+                "source": "builtin",
+                "tests": {"status": "not_applicable", "reason": "documentation-only built-in skill"},
+            },
+        )
+    return read_skill_package(destination)
+
+
 def write_catalog(home: Path | None = None) -> Path:
     root = home or autoskill_home()
-    entries = [
+    lines = json.dumps(catalog_entries(root), ensure_ascii=False, indent=2).splitlines()
+    catalog_path = root / "catalog.json"
+    catalog_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return catalog_path
+
+
+def catalog_entries(home: Path | None = None) -> list[dict[str, str]]:
+    root = home or autoskill_home()
+    return [
         {
             "name": skill.name,
             "description": skill.description,
@@ -59,32 +128,24 @@ def write_catalog(home: Path | None = None) -> Path:
         }
         for skill in list_skills(root)
     ]
-    lines = ["["]
-    for index, entry in enumerate(entries):
-        suffix = "," if index < len(entries) - 1 else ""
-        lines.extend(
-            [
-                "  {",
-                f'    "name": "{_json_escape(entry["name"])}",',
-                f'    "description": "{_json_escape(entry["description"])}",',
-                f'    "path": "{_json_escape(entry["path"])}"',
-                f"  }}{suffix}",
-            ]
-        )
-    lines.append("]")
-    catalog_path = root / "catalog.json"
-    catalog_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return catalog_path
 
 
-def _json_escape(value: str) -> str:
-    return (
-        value.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
-        .replace("\t", "\\t")
-    )
+def catalog_text(format_name: str = "json", home: Path | None = None) -> str:
+    entries = catalog_entries(home)
+    if format_name == "json":
+        return json.dumps(entries, ensure_ascii=False, indent=2)
+    if format_name == "yaml":
+        lines: list[str] = []
+        for entry in entries:
+            lines.append(f"- name: {quote_yaml(entry['name'])}")
+            lines.append(f"  description: {quote_yaml(entry['description'])}")
+            lines.append(f"  path: {quote_yaml(entry['path'])}")
+        return "\n".join(lines)
+    raise AutoskillError(f"Unsupported catalog format: {format_name}")
+
+
+def quote_yaml(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -191,7 +252,7 @@ def create_draft_from_session(
     source_note = destination / "references" / "source.txt"
     source_note.write_text(f"Generated from session path: {source}\n", encoding="utf-8")
 
-    excerpt = _session_excerpt(source)
+    excerpt = session_excerpt(source)
     body = [
         "---",
         f"name: {skill_name}",
@@ -219,10 +280,21 @@ def create_draft_from_session(
     ]
     (destination / SKILL_FILE).write_text("\n".join(body), encoding="utf-8")
     (destination / MEMORY_FILE).write_text("# Memory\n\n", encoding="utf-8")
+    write_metadata(
+        destination,
+        {
+            "name": skill_name,
+            "description": skill_description,
+            "state": "draft",
+            "created_at": now_utc(),
+            "source_session": str(source),
+            "generator": "template-v1",
+        },
+    )
     return read_skill_package(destination)
 
 
-def _session_excerpt(source: Path, limit: int = 4000) -> str:
+def session_excerpt(source: Path, limit: int = 4000) -> str:
     if source.is_file():
         try:
             text = source.read_text(encoding="utf-8")
@@ -231,12 +303,79 @@ def _session_excerpt(source: Path, limit: int = 4000) -> str:
         return text[:limit].strip()
 
     if source.is_dir():
-        names = sorted(p.name + ("/" if p.is_dir() else "") for p in source.iterdir())
-        if not names:
-            return "Session directory was empty."
-        return "Session directory contents:\n\n" + "\n".join(f"- {item}" for item in names[:100])
+        return session_directory_excerpt(source, limit)
 
     return f"Unsupported session path type: {source}"
+
+
+def session_directory_excerpt(source: Path, limit: int = 4000) -> str:
+    priority_files = (
+        "instruction.md",
+        "agent_message.md",
+        "memory.md",
+        "run_meta.json",
+        "profile.json",
+        "events.jsonl",
+        "agent.stdout.txt",
+    )
+    parts: list[str] = []
+    names = sorted(p.name + ("/" if p.is_dir() else "") for p in source.iterdir())
+    if not names:
+        return "Session directory was empty."
+
+    parts.append("Session directory contents:\n\n" + "\n".join(f"- {item}" for item in names[:100]))
+    for filename in priority_files:
+        path = source / filename
+        if not path.is_file():
+            continue
+        text = read_text_excerpt(path, max_chars=1200)
+        if text:
+            parts.append(f"\n## {filename}\n\n{text}")
+        if len("\n\n".join(parts)) >= limit:
+            break
+
+    if len(parts) == 1:
+        text_files = [
+            p
+            for p in sorted(source.iterdir())
+            if p.is_file() and p.suffix.lower() in {".md", ".txt", ".json", ".jsonl", ".log"}
+        ]
+        for path in text_files[:3]:
+            text = read_text_excerpt(path, max_chars=1000)
+            if text:
+                parts.append(f"\n## {path.name}\n\n{text}")
+            if len("\n\n".join(parts)) >= limit:
+                break
+
+    return "\n\n".join(parts)[:limit].strip()
+
+
+def read_text_excerpt(path: Path, max_chars: int = 1200) -> str:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return f"Binary or non-UTF-8 file: {path.name}"
+    return text[:max_chars].strip()
+
+
+def write_metadata(skill_path: Path, data: dict[str, object]) -> Path:
+    metadata_path = skill_path / METADATA_FILE
+    metadata_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return metadata_path
+
+
+def read_metadata(skill_path: Path) -> dict[str, object]:
+    metadata_path = skill_path / METADATA_FILE
+    if not metadata_path.is_file():
+        return {}
+    try:
+        return json.loads(metadata_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise AutoskillError(f"Invalid metadata file: {metadata_path}") from exc
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def run_skill_tests(identifier: str, home: Path | None = None) -> tuple[int, str]:
@@ -281,6 +420,7 @@ def run_basic_python_tests(tests_path: Path) -> tuple[int, str]:
 def register_skill(identifier: str, home: Path | None = None) -> SkillPackage:
     root = init_home(home)
     package = resolve_skill(identifier, root)
+    validate_package_tree(package.path)
     staging_root = staging_dir(root).resolve()
     try:
         package.path.resolve().relative_to(staging_root)
@@ -296,6 +436,17 @@ def register_skill(identifier: str, home: Path | None = None) -> SkillPackage:
     if destination.exists():
         raise AutoskillError(f"Registered skill already exists: {destination}")
     shutil.copytree(package.path, destination)
+    metadata = read_metadata(destination)
+    metadata.update(
+        {
+            "name": package.name,
+            "description": package.description,
+            "state": "registered",
+            "registered_at": now_utc(),
+            "tests": {"status": "passed", "output": output},
+        }
+    )
+    write_metadata(destination, metadata)
     write_catalog(root)
     return read_skill_package(destination)
 
@@ -307,6 +458,7 @@ def export_skill(
     home: Path | None = None,
 ) -> Path:
     package = resolve_registered_skill(identifier, home)
+    validate_package_tree(package.path)
     code, output = run_skill_tests(str(package.path), home)
     if code != 0:
         raise AutoskillError(f"Tests failed for {package.name}; not exporting.\n{output}")
@@ -346,11 +498,17 @@ def ensure_child_path(root: Path, child: Path) -> None:
         raise AutoskillError(f"Path escapes target root: {child}") from exc
 
 
+def validate_package_tree(path: Path) -> None:
+    for child in path.rglob("*"):
+        if child.is_symlink():
+            raise AutoskillError(f"Skill package contains a symlink, refusing to copy: {child}")
+
+
 def export_root(target: str, path: Path | None = None) -> Path:
     if target in {"codex", "agents"}:
         return Path.home() / ".agents" / "skills"
     if target == "anthropic":
-        return Path.home() / ".anthropic" / "skills"
+        return Path.home() / ".claude" / "skills"
     if target == "path":
         if path is None:
             raise AutoskillError("--path is required when --target path is used.")

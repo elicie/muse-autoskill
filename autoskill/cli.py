@@ -7,8 +7,10 @@ from pathlib import Path
 from .core import (
     AutoskillError,
     MEMORY_FILE,
+    METADATA_FILE,
     SKILL_FILE,
     append_memory,
+    catalog_text,
     create_draft_from_session,
     export_skill,
     init_home,
@@ -29,6 +31,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("init", help="Create the Autoskill home directories.")
     subparsers.add_parser("list", help="List registered skills.")
+
+    catalog_parser = subparsers.add_parser("catalog", help="Print the progressive-disclosure skill catalog.")
+    catalog_parser.add_argument("--format", choices=("json", "yaml"), default="json", dest="format_name")
 
     inspect_parser = subparsers.add_parser("inspect", help="Show skill metadata and files.")
     inspect_parser.add_argument("skill")
@@ -99,10 +104,19 @@ def dispatch(args: argparse.Namespace) -> int:
             print()
             print(f"== {MEMORY_FILE} ==")
             print(memory_path.read_text(encoding="utf-8").rstrip())
+        metadata_path = loaded.path / METADATA_FILE
+        if metadata_path.exists():
+            print()
+            print(f"== {METADATA_FILE} ==")
+            print(metadata_path.read_text(encoding="utf-8").rstrip())
         print("files:")
         for child in sorted(loaded.path.rglob("*")):
             if child.is_file():
                 print(f"  {child.relative_to(loaded.path)}")
+        return 0
+
+    if args.command == "catalog":
+        print(catalog_text(args.format_name))
         return 0
 
     if args.command == "create":
